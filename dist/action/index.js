@@ -31,7 +31,7 @@ import zlib from 'node:zlib';
 import require$$5$1 from 'node:perf_hooks';
 import require$$8 from 'node:util/types';
 import require$$1$2 from 'node:worker_threads';
-import require$$1$3 from 'node:url';
+import require$$1$3, { fileURLToPath } from 'node:url';
 import require$$5$2 from 'node:async_hooks';
 import require$$1$4 from 'node:console';
 import require$$1$5 from 'node:dns';
@@ -50,7 +50,7 @@ import require$$5$5 from 'url';
 import fs$1 from 'node:fs';
 import fs$2, { realpath } from 'fs/promises';
 import require$$0$e from 'constants';
-import require$$1$6, { join } from 'node:path';
+import path$2, { join } from 'node:path';
 import require$$5$6, { mkdtemp, writeFile as writeFile$1, rm as rm$1 } from 'node:fs/promises';
 import require$$2$3 from 'node:string_decoder';
 import require$$0$g from 'zlib';
@@ -108343,7 +108343,7 @@ function requireCommonjs$1 () {
 	Object.defineProperty(commonjs$2, "__esModule", { value: true });
 	commonjs$2.PathScurry = commonjs$2.Path = commonjs$2.PathScurryDarwin = commonjs$2.PathScurryPosix = commonjs$2.PathScurryWin32 = commonjs$2.PathScurryBase = commonjs$2.PathPosix = commonjs$2.PathWin32 = commonjs$2.PathBase = commonjs$2.ChildrenCache = commonjs$2.ResolveCache = void 0;
 	const lru_cache_1 = /*@__PURE__*/ requireCommonjs$3();
-	const node_path_1 = require$$1$6;
+	const node_path_1 = path$2;
 	const node_url_1 = require$$1$3;
 	const fs_1 = fs__default;
 	const actualFS = __importStar(fs$1);
@@ -176513,10 +176513,68 @@ var tripleBeamExports = requireTripleBeam();
 
 var winstonExports = requireWinston();
 
+/** Frames from these files are the logging machinery, not the code that logged. */
+const INTERNAL_FRAME = /[\\/]node_modules[\\/]|[\\/]winston-(host|github-actions)[\\/](src|dist)[\\/]|^node:/;
+/** `at fn (file:line:col)` and `at file:line:col`; the file may be a path or a `file://` URL. */
+const FRAME = /^\s*at (?:.*? \()?(.+?):(\d+):(\d+)\)?$/;
+/**
+ * Finds the file and line of the code that is logging: the first stack frame that is not Winston, a
+ * dependency or these packages, as a path relative to the workspace. Returns `undefined` when no
+ * such frame lies inside the workspace, or when there is no workspace to be relative to.
+ */
+function findCallSite(options = {}) {
+    const workspace = options.workspace ?? process.env.GITHUB_WORKSPACE;
+    if (!workspace) {
+        return undefined;
+    }
+    let stack = options.stack;
+    if (stack === undefined) {
+        // Winston and the lazy shim add many frames; the default limit of 10 can end before the caller.
+        const limit = Error.stackTraceLimit;
+        Error.stackTraceLimit = 50;
+        stack = new Error().stack ?? "";
+        Error.stackTraceLimit = limit;
+    }
+    for (const text of stack.split("\n")) {
+        const match = FRAME.exec(text);
+        if (!match) {
+            continue;
+        }
+        const [, file, line, column] = match;
+        const absolute = file.startsWith("file://") ? fileURLToPath(file) : file;
+        if (INTERNAL_FRAME.test(absolute)) {
+            continue;
+        }
+        const relative = path$2.relative(workspace, absolute);
+        if (relative === "" || relative.startsWith("..") || path$2.isAbsolute(relative)) {
+            return undefined;
+        }
+        return { path: relative.split(path$2.sep).join("/"), line: Number(line), column: Number(column) };
+    }
+    return undefined;
+}
+/**
+ * Winston format that gives `error` and `warn` lines without a `location` the file and line of the
+ * code that logged them, so their annotations point at the source. Other levels, and lines that
+ * already have a location, are left alone. Runs in the logging call, so the stack still holds the
+ * caller.
+ */
+const callSiteLocation = winstonExports.format((info, opts) => {
+    const options = (opts ?? {});
+    const level = String(info[tripleBeamExports.LEVEL] ?? info.level);
+    if (info.location === undefined && (level === "error" || level === "warn")) {
+        const location = findCallSite(options);
+        if (location) {
+            info.location = location;
+        }
+    }
+    return info;
+});
+
 var winstonTransportExports = requireWinstonTransport();
 var TransportStream = /*@__PURE__*/getDefaultExportFromCjs(winstonTransportExports);
 
-/** Converts a location to annotation properties, so errors and warnings point at the file and lines. */
+/** Converts a location to annotation properties, so annotations point at the file and lines. */
 function toAnnotation(location) {
     if (!location) {
         return undefined;
@@ -176557,7 +176615,11 @@ function commandFor(level) {
  * become annotations (pointing at `info.location` when the line has one), `info` a plain log line,
  * and `debug` and `trace` debug lines, which the runner shows only when debug logging is on.
  *
- * Lines default to the plain message; pass `format` for something else. It works with any Winston logger, so there is no need for `HostLogger`:
+ * An `info` line with `notice: true` becomes a notice annotation, for what a reader of the run
+ * should see that is not a problem: `logger.info("Skipped ldconfig", { notice: true })`.
+ *
+ * Lines default to the plain message; pass `format` for something else. It works with any Winston
+ * logger, so there is no need for `HostLogger`:
  *
  * ```ts
  * const logger = winston.createLogger({ transports: [new ActionsTransport()] });
@@ -176574,9 +176636,14 @@ class ActionsTransport extends TransportStream {
         setImmediate(() => this.emit("logged", info));
         // `info[MESSAGE]` is the formatted line when the transport has a format; otherwise the message.
         const message = String(info[tripleBeamExports.MESSAGE] ?? info.message ?? "");
-        const command = commandFor(String(info[tripleBeamExports.LEVEL] ?? info.level ?? "info"));
+        const level = String(info[tripleBeamExports.LEVEL] ?? info.level ?? "info");
+        const command = commandFor(level);
         if (command === "error" || command === "warning") {
             this.core[command](message, toAnnotation(distExports.getLocation(info)));
+        }
+        else if (level === "info" && info.notice === true && this.core.notice) {
+            // The level, not the command: `verbose`, `http` and unknown levels are written through `info` too.
+            this.core.notice(message, toAnnotation(distExports.getLocation(info)));
         }
         else {
             this.core[command](message);
@@ -176633,6 +176700,10 @@ class ActionsLogger extends distExports.HostLogger {
         };
         super(host, { format: options.format ?? distExports.plainFormat, transports: options.transports });
         this.core = core;
+        if (options.discoverLocation) {
+            // Logger formats run inside the logging call, while the caller is still on the stack.
+            this.format = callSiteLocation({ workspace: (options.env ?? process.env).GITHUB_WORKSPACE });
+        }
     }
     /**
      * Starts a log group and a stopwatch. Dispose it, such as with `using`, to end the group and log
