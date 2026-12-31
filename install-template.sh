@@ -261,7 +261,6 @@ Next steps in ./$repo:
   - Replace the sample "greet" action (action.yml, src/, test/) and rewrite README.md and AGENTS.md.
   - Enable the repository on Codecov, then set fail_ci_if_error: true in .github/workflows/ci.yml.
   - Open pull requests against staging; main is updated by promotion.
-  - Enable releases with: gh variable set RELEASES_ENABLED --body true --repo $slug
   - main now moves only by promotion: gh workflow run promote.yml --ref staging
 NEXT
 }
