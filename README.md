@@ -102,8 +102,7 @@ Then, in the repository settings:
   Octo STS app is installed: they let only the app update `main` and create tags, so `main` then moves only
   through `promote.yml`. Feature branches target `staging`.
 - Enable the repository on [Codecov](https://about.codecov.io/) and set `fail_ci_if_error: true` in `ci.yml`.
-- Install the [Octo STS app](https://github.com/apps/octo-sts/installations/new) on the repository, then set
-  the `RELEASES_ENABLED` variable to `true`. Releases stay held until then.
+- Install the [Octo STS app](https://github.com/apps/octo-sts/installations/new) on the repository.
 - Pick the release tool. `publish.yml` releases with semantic-release; `--release-tool release-please` swaps in
   release-please instead, where merging its Release PR on `staging` cuts the release.
 
